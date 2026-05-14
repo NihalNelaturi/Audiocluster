@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+python-multipart
+numpy
+pandas
+librosa
+soundfile
+scipy
+scikit-learn
+umap-learn
+hdbscan
+matplotlib
+torch
+torchaudio
+PyYAML

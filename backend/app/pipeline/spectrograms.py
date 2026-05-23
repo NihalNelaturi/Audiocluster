@@ -1,49 +1,77 @@
-from __future__ import annotations
-
+import concurrent.futures
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.signal import stft
 
-from app.utils.audio_utils import load_audio, log_mel_spectrogram
-from app.utils.file_utils import ensure_dir
-
-
-def fit_shape(spec: np.ndarray, target_shape: tuple[int, int]) -> np.ndarray:
-    rows, cols = target_shape
-    out = spec[:rows, :cols]
-    if out.shape[0] < rows or out.shape[1] < cols:
-        out = np.pad(out, ((0, rows - out.shape[0]), (0, cols - out.shape[1])))
-    return out.astype(np.float32)
+from app.config import SAMPLE_RATE
+from app.utils.audio_utils import load_audio
 
 
-def normalize_spec(spec: np.ndarray) -> np.ndarray:
-    spec = np.nan_to_num(spec, nan=0.0, posinf=0.0, neginf=0.0)
-    min_v, max_v = float(np.min(spec)), float(np.max(spec))
-    if max_v - min_v < 1e-8:
-        return np.zeros_like(spec, dtype=np.float32)
-    return ((spec - min_v) / (max_v - min_v)).astype(np.float32)
+def log_mel_spectrogram(audio: np.ndarray, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
+    _, _, spectrum = stft(audio, fs=sample_rate, nperseg=1024, noverlap=512, boundary=None)
+    power = np.abs(spectrum) ** 2
+    if power.size == 0:
+        return np.zeros((64, 1), dtype=np.float32)
+    mel_filter = _mel_filter_bank(sample_rate=sample_rate, n_fft=1024, n_mels=64)
+    mel = mel_filter @ power
+    mel = np.maximum(mel, 1e-10)
+    log_mel = 10.0 * np.log10(mel)
+    log_mel -= np.max(log_mel)
+    return log_mel.astype(np.float32)
 
 
-def extract_spectrograms(segments: pd.DataFrame, output_dir: Path, metadata_dir: Path, config: dict) -> pd.DataFrame:
-    ensure_dir(output_dir)
-    audio_cfg = config["audio"]
-    spec_cfg = config["spectrogram"]
-    target_shape = tuple(int(x) for x in spec_cfg["target_shape"])
+def _mel_filter_bank(sample_rate: int, n_fft: int, n_mels: int) -> np.ndarray:
+    def hz_to_mel(hz: np.ndarray | float) -> np.ndarray | float:
+        return 2595.0 * np.log10(1.0 + np.asarray(hz) / 700.0)
+
+    def mel_to_hz(mel: np.ndarray) -> np.ndarray:
+        return 700.0 * (10.0 ** (mel / 2595.0) - 1.0)
+
+    mel_points = np.linspace(hz_to_mel(0), hz_to_mel(sample_rate / 2), n_mels + 2)
+    hz_points = mel_to_hz(mel_points)
+    bins = np.floor((n_fft + 1) * hz_points / sample_rate).astype(int)
+    filters = np.zeros((n_mels, n_fft // 2 + 1), dtype=np.float32)
+    for idx in range(1, n_mels + 1):
+        left, center, right = bins[idx - 1], bins[idx], bins[idx + 1]
+        if center > left:
+            filters[idx - 1, left:center] = (np.arange(left, center) - left) / (center - left)
+        if right > center:
+            filters[idx - 1, center:right] = (right - np.arange(center, right)) / (right - center)
+    return filters
+
+
+def _process_segment(segment_id, segment_file, segments_dir, features_dir):
+    segment_path = segments_dir / segment_file
+    try:
+        audio, _ = load_audio(segment_path, sr=SAMPLE_RATE)
+        feature = log_mel_spectrogram(audio, SAMPLE_RATE)
+        feature_file = f"{segment_id}.npy"
+        np.save(features_dir / feature_file, feature)
+        return {"segment_id": segment_id, "feature_file": feature_file, "status": "ok", "error": ""}
+    except Exception as exc:
+        return {"segment_id": segment_id, "feature_file": "", "status": "error", "error": str(exc)}
+
+
+def extract_spectrogram_features(job_dir: Path, segment_mapping: pd.DataFrame | None = None) -> pd.DataFrame:
+    segments_dir = job_dir / "segments"
+    features_dir = job_dir / "features"
+    metadata_dir = job_dir / "metadata"
+    features_dir.mkdir(parents=True, exist_ok=True)
+
+    if segment_mapping is None:
+        segment_mapping = pd.read_csv(metadata_dir / "segment_mapping.csv")
+
+    args = [(row["segment_id"], row["segment_file"], segments_dir, features_dir) for _, row in segment_mapping.iterrows()]
     rows = []
-    valid = segments[segments.get("status", "") == "valid"].copy() if not segments.empty else segments
-    for _, row in valid.iterrows():
-        segment_id = row["segment_id"]
-        segment_file = Path(row["segment_file"])
-        out_path = output_dir / f"{segment_id}.npy"
-        try:
-            y, sr = load_audio(segment_file, target_sr=int(audio_cfg["sample_rate"]), mono=True)
-            mel = log_mel_spectrogram(y, sr, int(spec_cfg["n_fft"]), int(spec_cfg["hop_length"]), int(spec_cfg["n_mels"]))
-            spec = normalize_spec(fit_shape(mel, target_shape))
-            np.save(out_path, spec)
-            rows.append({"segment_id": segment_id, "segment_file": str(segment_file.resolve()), "spectrogram_file": str(out_path.resolve()), "shape": f"{target_shape[0]}x{target_shape[1]}", "status": "valid", "error": ""})
-        except Exception as exc:
-            rows.append({"segment_id": segment_id, "segment_file": str(segment_file.resolve()), "spectrogram_file": "", "shape": "", "status": "failed", "error": str(exc)[:300]})
+    
+    if args:
+        with concurrent.futures.ProcessPoolExecutor() as executor:
+            futures = [executor.submit(_process_segment, *arg) for arg in args]
+            for future in concurrent.futures.as_completed(futures):
+                rows.append(future.result())
+
     df = pd.DataFrame(rows)
-    df.to_csv(metadata_dir / "spectrogram_index.csv", index=False)
+    df.to_csv(metadata_dir / "feature_index.csv", index=False)
     return df

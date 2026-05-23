@@ -1,32 +1,43 @@
-from __future__ import annotations
-
-import hashlib
+import concurrent.futures
 from pathlib import Path
 
 import pandas as pd
-import soundfile as sf
 
-from app.utils.audio_utils import load_audio
-from app.utils.file_utils import ensure_dir, safe_name
+from app.config import SAMPLE_RATE
+from app.utils.audio_utils import load_audio, write_wav
 
 
-def standardize_audio(inventory: pd.DataFrame, output_dir: Path, metadata_dir: Path, config: dict) -> pd.DataFrame:
-    ensure_dir(output_dir)
-    sr = int(config["audio"]["sample_rate"])
+def _process_row(index, file_path, raw_dir, out_dir):
+    source = raw_dir / file_path
+    target = out_dir / f"{index:06d}_{source.stem}.wav"
+    try:
+        audio, _ = load_audio(source, sr=SAMPLE_RATE)
+        write_wav(target, audio, SAMPLE_RATE)
+        return {"original_file": file_path, "standardized_file": target.name, "status": "ok", "error": ""}
+    except Exception as exc:
+        return {"original_file": file_path, "standardized_file": "", "status": "error", "error": str(exc)}
+
+
+def standardize_audio(job_dir: Path, inventory: pd.DataFrame | None = None) -> pd.DataFrame:
+    raw_dir = job_dir / "raw_upload"
+    out_dir = job_dir / "standardized"
+    metadata_dir = job_dir / "metadata"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if inventory is None:
+        inventory = pd.read_csv(metadata_dir / "audio_inventory.csv")
+
+    valid_rows = inventory[inventory["status"] == "ok"] if "status" in inventory.columns else inventory
+
+    args = [(index, row["file_path"], raw_dir, out_dir) for index, row in valid_rows.iterrows()]
     rows = []
-    valid = inventory[inventory.get("status", "") == "valid"].copy() if not inventory.empty else inventory
-    for _, row in valid.iterrows():
-        source = Path(row["file_path"])
-        digest = hashlib.sha1(str(source.resolve()).encode("utf-8")).hexdigest()[:10]
-        out_path = output_dir / f"{Path(safe_name(source.name)).stem}_{digest}.wav"
-        try:
-            y, _ = load_audio(source, target_sr=sr, mono=True)
-            if y.size == 0:
-                raise ValueError("empty audio after load")
-            sf.write(str(out_path), y, sr, subtype="PCM_16")
-            rows.append({"source_file": str(source.resolve()), "standardized_file": str(out_path.resolve()), "sample_rate": sr, "channels": 1, "status": "valid", "error": ""})
-        except Exception as exc:
-            rows.append({"source_file": str(source.resolve()), "standardized_file": "", "sample_rate": sr, "channels": 1, "status": "failed", "error": str(exc)[:300]})
+
+    if args:
+        with concurrent.futures.ProcessPoolExecutor() as executor:
+            futures = [executor.submit(_process_row, *arg) for arg in args]
+            for future in concurrent.futures.as_completed(futures):
+                rows.append(future.result())
+
     df = pd.DataFrame(rows)
-    df.to_csv(metadata_dir / "standardized_index.csv", index=False)
+    df.to_csv(metadata_dir / "standardized_files.csv", index=False)
     return df

@@ -1,64 +1,108 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { cx } from "./ui";
+import { useRef, useState } from "react";
+import { Upload, Play, FileArchive, X } from "lucide-react";
+import { createJob, startProcessing, uploadDataset } from "@/lib/api";
 
-function formatBytes(bytes) {
-  if (!bytes && bytes !== 0) return "";
-  const units = ["B", "KB", "MB", "GB"];
-  let value = bytes;
-  let index = 0;
-  while (value >= 1024 && index < units.length - 1) {
-    value /= 1024;
-    index += 1;
-  }
-  return `${value.toFixed(value >= 10 || index === 0 ? 0 : 1)} ${units[index]}`;
-}
-
-export default function UploadBox({ file, onFileChange, disabled }) {
+export default function UploadBox({ onStarted, onError }) {
+  const inputRef = useRef(null);
+  const [file, setFile] = useState(null);
   const [dragging, setDragging] = useState(false);
-  const valid = useMemo(() => Boolean(file?.name?.toLowerCase().endsWith(".zip")), [file]);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(0);
 
-  function handleDrop(event) {
-    event.preventDefault();
-    setDragging(false);
-    if (disabled) return;
-    onFileChange(event.dataTransfer.files?.[0] || null);
+  function acceptFile(selected) {
+    if (!selected) return;
+    if (!selected.name.toLowerCase().endsWith(".zip")) {
+      onError("Please select a ZIP file.");
+      return;
+    }
+    setFile(selected);
+    setProgress(0);
+    onError("");
+  }
+
+  async function handleStart() {
+    if (!file) {
+      onError("Choose a ZIP file before starting.");
+      return;
+    }
+    setBusy(true);
+    onError("");
+    try {
+      const job = await createJob();
+      await uploadDataset(job.job_id, file, setProgress);
+      await startProcessing(job.job_id);
+      onStarted(job.job_id);
+    } catch (error) {
+      onError(error.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
-    <label
-      onDragOver={(event) => {
-        event.preventDefault();
-        setDragging(true);
-      }}
-      onDragLeave={() => setDragging(false)}
-      onDrop={handleDrop}
-      className={cx(
-        "block cursor-pointer rounded-lg border border-dashed p-8 text-center transition",
-        dragging ? "border-cyan-400 bg-cyan-50" : "border-slate-300 bg-slate-50 hover:border-cyan-300 hover:bg-white",
-        disabled && "cursor-not-allowed opacity-70"
-      )}
-    >
-      <input
-        type="file"
-        accept=".zip,application/zip"
-        className="sr-only"
-        disabled={disabled}
-        onChange={(event) => onFileChange(event.target.files?.[0] || null)}
-      />
-      <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-slate-950 text-sm font-semibold text-white">
-        ZIP
-      </span>
-      <span className="mt-4 block text-base font-semibold text-slate-950">
-        {file ? file.name : "Drop a ZIP audio dataset here"}
-      </span>
-      <span className="mt-2 block text-sm text-slate-500">WAV, MP3, FLAC, OGG, and M4A are supported inside the archive.</span>
+    <div className="glass-panel p-6">
+      <div
+        className={`flex min-h-48 cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-6 text-center transition-all duration-200 ${
+          dragging ? "border-[var(--accent)] bg-[var(--accent-glow)] scale-[1.02]" : "border-[var(--border)] bg-transparent hover:border-[var(--accent)] hover:bg-[var(--accent-glow)]"
+        }`}
+        onClick={() => inputRef.current?.click()}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          acceptFile(event.dataTransfer.files?.[0]);
+        }}
+      >
+        <input
+          ref={inputRef}
+          className="hidden"
+          type="file"
+          accept=".zip"
+          onChange={(event) => acceptFile(event.target.files?.[0])}
+        />
+        <Upload size={38} className="text-[var(--accent)] mb-2" aria-hidden="true" />
+        <div className="mt-3 font-heading text-lg font-semibold text-foreground">Upload raw audio ZIP</div>
+        <div className="mt-2 max-w-xl text-sm text-muted">Supported audio inside ZIP: WAV, MP3, FLAC, OGG, M4A.</div>
+      </div>
+
       {file && (
-        <span className={cx("mt-4 inline-flex rounded-full px-3 py-1 text-xs font-semibold", valid ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700")}>
-          {valid ? `Ready to upload - ${formatBytes(file.size)}` : "Select a .zip file"}
-        </span>
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-panel p-3 animate-fade-in">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--accent-glow)] text-[var(--accent)]">
+               <FileArchive size={20} aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <div className="truncate font-semibold text-foreground">{file.name}</div>
+              <div className="metric text-xs text-muted">{(file.size / (1024 * 1024)).toFixed(2)} MB</div>
+            </div>
+          </div>
+          <button className="btn btn-secondary" type="button" onClick={() => setFile(null)} disabled={busy} title="Remove file">
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
       )}
-    </label>
+
+      {busy && (
+        <div className="mt-5 animate-fade-in">
+          <div className="h-2 overflow-hidden rounded-full bg-[var(--border)]">
+            <div className="h-full bg-[var(--accent)] transition-all duration-300 shadow-[0_0_10px_var(--accent)]" style={{ width: `${progress}%` }} />
+          </div>
+          <div className="mt-2 text-right text-sm text-muted font-mono">{progress}%</div>
+        </div>
+      )}
+
+      <div className="mt-6 flex justify-end">
+        <button className="btn btn-primary text-black" type="button" onClick={handleStart} disabled={!file || busy}>
+          <Play size={17} aria-hidden="true" />
+          Start processing
+        </button>
+      </div>
+    </div>
   );
 }

@@ -1,7 +1,7 @@
-from __future__ import annotations
-
 import uvicorn
+
+from app.config import BACKEND_HOST, BACKEND_PORT
 
 
 if __name__ == "__main__":
-    uvicorn.run("app.main:app", host="127.0.0.1", port=8000, reload=True)
+    uvicorn.run("app.main:app", host=BACKEND_HOST, port=BACKEND_PORT, reload=True)

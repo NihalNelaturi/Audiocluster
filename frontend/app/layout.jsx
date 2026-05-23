@@ -1,17 +1,18 @@
+import { Inter, Outfit } from "next/font/google";
 import "./globals.css";
-import AppShell from "@/components/AppShell";
+
+const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
+const outfit = Outfit({ subsets: ["latin"], variable: "--font-outfit" });
 
 export const metadata = {
-  title: "AudioCluster VAE Studio",
-  description: "Local VAE audio clustering interface"
+  title: "AudioCluster Studio",
+  description: "Local unsupervised audio dataset separation.",
 };
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en">
-      <body>
-        <AppShell>{children}</AppShell>
-      </body>
+    <html lang="en" className={`${inter.variable} ${outfit.variable}`}>
+      <body className="font-sans antialiased">{children}</body>
     </html>
   );
 }

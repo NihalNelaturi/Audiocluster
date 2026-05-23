@@ -1,49 +1,62 @@
-from __future__ import annotations
-
 import json
-import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app.config import STATUS_PROGRESS
+from app.utils.file_utils import ensure_dir
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
 
 class StatusStore:
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._statuses: dict[str, dict[str, Any]] = {}
+    def __init__(self, job_dir: Path):
+        self.job_dir = job_dir
+        self.path = job_dir / "status.json"
 
-    def create(self, job_id: str, job_dir: Path) -> dict[str, Any]:
+    def initialize(self, job_id: str) -> dict[str, Any]:
         status = {
+            "job_id": job_id,
             "status": "created",
             "stage": "created",
-            "progress": 0,
+            "progress": STATUS_PROGRESS["created"],
             "error": None,
-            "created_at": self._now(),
-            "updated_at": self._now(),
-            "job_dir": str(job_dir),
+            "created_at": now_iso(),
+            "updated_at": now_iso(),
+            "details": {},
         }
-        return self.set(job_id, **status)
+        self.write(status)
+        return status
 
-    def get(self, job_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            return self._statuses.get(job_id)
+    def read(self) -> dict[str, Any]:
+        if not self.path.exists():
+            return {
+                "status": "failed",
+                "stage": "failed",
+                "progress": 100,
+                "error": "Job status file was not found.",
+                "details": {},
+            }
+        return json.loads(self.path.read_text(encoding="utf-8"))
 
-    def set(self, job_id: str, **updates: Any) -> dict[str, Any]:
-        with self._lock:
-            current = self._statuses.setdefault(job_id, {"job_id": job_id})
-            current.update(updates)
-            current["updated_at"] = self._now()
-            job_dir = current.get("job_dir")
-            snapshot = dict(current)
-        if job_dir:
-            path = Path(job_dir) / "metadata" / "status.json"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(snapshot, indent=2), encoding="utf-8")
-        return snapshot
+    def write(self, payload: dict[str, Any]) -> None:
+        ensure_dir(self.job_dir)
+        payload["updated_at"] = now_iso()
+        self.path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
-    @staticmethod
-    def _now() -> str:
-        return datetime.now(timezone.utc).isoformat()
-
-
-status_store = StatusStore()
+    def update(self, status: str, details: dict[str, Any] | None = None, error: str | None = None) -> dict[str, Any]:
+        payload = self.read() if self.path.exists() else {}
+        payload.update(
+            {
+                "status": status,
+                "stage": status,
+                "progress": STATUS_PROGRESS.get(status, payload.get("progress", 0)),
+                "error": error,
+            }
+        )
+        if details is not None:
+            payload["details"] = {**payload.get("details", {}), **details}
+        self.write(payload)
+        return payload

@@ -1,29 +1,24 @@
-# AudioCluster VAE WebApp
+# AudioCluster Studio
 
-Local frontend and backend around the finalized AudioCluster VAE model. This is separate from the existing BEATs web app and does not train the VAE during normal use.
+Phase 1 local web app for unsupervised raw audio dataset separation.
 
-## Model
+## What It Does
 
-The backend expects the trained checkpoint here:
-
-```text
-backend/models/checkpoints/best_vae.pt
-```
-
-This repository includes the finalized VAE checkpoint so the local app can run inference after dependencies are installed.
-
-The bundled backend config is:
-
-```text
-backend/configs/vae_config_experiment_b_refined.yaml
-```
-
-Embeddings are generated from the VAE encoder `mu` vector, then clustered with PCA -> UMAP -> HDBSCAN using the refined settings.
+- Upload a ZIP containing `.wav`, `.mp3`, `.flac`, `.ogg`, or `.m4a` files.
+- Stream the ZIP to disk in chunks with a `2048 MB` limit.
+- Safely extract audio files with path traversal protection.
+- Convert audio to 22.05 kHz mono WAV.
+- Split audio into 3-second segments, with safe handling for short files.
+- Generate log-mel spectrogram features and fallback embeddings.
+- Run PCA, UMAP, and HDBSCAN with small-dataset fallbacks.
+- Export cluster folders, metadata CSVs, visualizations, reports, and a ZIP.
 
 ## Backend
 
 ```powershell
 cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python run_backend.py
 ```
@@ -34,17 +29,13 @@ Backend URL:
 http://localhost:8000
 ```
 
-Confirm checkpoint status:
-
-```powershell
-Invoke-WebRequest http://localhost:8000/api/system/model
-```
-
-If the checkpoint is missing, place it at:
+Health check:
 
 ```text
-backend/models/checkpoints/best_vae.pt
+http://localhost:8000/health
 ```
+
+FFmpeg is recommended for reliable `.mp3` and `.m4a` decoding through librosa/audioread.
 
 ## Frontend
 
@@ -60,46 +51,47 @@ Frontend URL:
 http://localhost:3000
 ```
 
-The frontend reads the backend URL from:
+If your shell allows the npm shim, `npm install` and `npm run dev` are equivalent.
 
-```text
-NEXT_PUBLIC_API_BASE=http://localhost:8000
-```
+## Output ZIP
 
-Copy `frontend/.env.example` to `frontend/.env.local` if you need to override it.
-
-## Workflow
-
-1. Open `http://localhost:3000`.
-2. Upload a ZIP containing audio files.
-3. Start processing.
-4. Monitor the job dashboard.
-5. Review results, plots, cluster cards, and downloads.
-
-## Outputs
-
-Each job writes to:
-
-```text
-backend/data/jobs/{job_id}/
-```
-
-The downloadable ZIP contains:
+The final download contains:
 
 ```text
 separated_audio_dataset/
 ├── clusters/
 ├── metadata/
+│   ├── audio_inventory.csv
+│   ├── segment_mapping.csv
+│   ├── final_cluster_labels.csv
+│   └── cluster_summary.csv
 ├── visualizations/
+│   ├── umap_cluster_plot.png
+│   ├── cluster_distribution.png
+│   ├── spectrogram_grid.png
+│   └── audio_quality_charts.png
 └── report/
+    ├── dataset_separation_report.html
+    └── dataset_readme.md
 ```
 
-Runtime job data, uploads, outputs, caches, and local environment files are intentionally ignored by Git.
+## BEATs TODO
 
-## Interpreting Clusters
+`backend/app/pipeline/beats_embedder.py` intentionally keeps a stable BEATs-style interface while Phase 1 uses fallback log-mel embeddings. To integrate real BEATs later:
 
-Cluster names are unsupervised and sorted by size. `cluster_00` is the largest non-noise cluster. `uncertain_noise` contains segments HDBSCAN did not confidently assign to a dense cluster, plus any small clusters merged by the refined configuration.
+- Add BEATs config/checkpoint files under `backend/models/beats/`.
+- Add optional Torch/BEATs dependencies.
+- Replace `embed_feature()` internals without changing reducer, clusterer, exporter, or frontend code.
 
-## VAE vs BEATs
+## Testing Checklist
 
-This app uses your trained convolutional VAE over log-mel spectrograms. It does not use BEATs embeddings or supervised labels. BEATs may provide stronger semantic audio representations, while this VAE pipeline is a lightweight unsupervised experiment designed for local exploratory grouping.
+- Start backend with `python run_backend.py`.
+- Start frontend with `npm.cmd run dev`.
+- Upload a valid ZIP and confirm dashboard stages reach `completed`.
+- Confirm oversized uploads are rejected before extraction.
+- Confirm ZIP entries with `../` paths are not extracted.
+- Test a short non-silent file and verify it becomes one padded segment.
+- Test a silent file and corrupt file; they should not crash the job.
+- Confirm tiny datasets still produce UMAP coordinates and cluster labels.
+- Open result plot/report/static URLs from the results page.
+- Download `separated_audio_dataset.zip` and inspect the folder structure.

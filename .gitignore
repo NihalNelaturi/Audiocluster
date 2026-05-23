@@ -1,42 +1,23 @@
-# Python
 __pycache__/
-*.py[cod]
-*.pyo
-*.pyd
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
+*.pyc
 .venv/
-venv/
-env/
 
-# Node / Next.js
-frontend/node_modules/
-frontend/.next/
-frontend/out/
-frontend/.vercel/
-frontend/npm-debug.log*
-frontend/yarn-debug.log*
-frontend/yarn-error.log*
-
-# Local environment
-.env
-.env.*
-!.env.example
-!frontend/.env.example
-!backend/.env.example
-
-# Runtime data and generated artifacts
-backend/data/jobs/*
-backend/data/uploads/*
-backend/data/outputs/*
+backend/data/jobs/**
+backend/data/uploads/**
+backend/data/outputs/**
+!backend/data/jobs/
+!backend/data/uploads/
+!backend/data/outputs/
 !backend/data/jobs/.gitkeep
 !backend/data/uploads/.gitkeep
 !backend/data/outputs/.gitkeep
 
-# Logs and temporary files
-*.log
-*.tmp
-*.temp
-.DS_Store
-Thumbs.db
+backend/models/beats/*.pt
+backend/models/beats/*.pth
+backend/models/beats/*.ckpt
+!backend/models/beats/README_BEATS.md
+
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.env*.local

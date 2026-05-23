@@ -1,94 +1,80 @@
-from __future__ import annotations
-
-from math import gcd
 from pathlib import Path
+from math import gcd
+import subprocess
 
 import numpy as np
 import soundfile as sf
-from scipy import signal
+from scipy.signal import resample_poly
+
+from app.config import SAMPLE_RATE, SEGMENT_SECONDS
 
 
-def load_audio(path: str | Path, target_sr: int | None = None, mono: bool = True) -> tuple[np.ndarray, int]:
-    path = Path(path)
+def load_audio(path: Path, sr: int | None = SAMPLE_RATE) -> tuple[np.ndarray, int]:
     try:
-        y, sr = sf.read(str(path), always_2d=False, dtype="float32")
-        if y.ndim == 2 and mono:
-            y = np.mean(y, axis=1)
-        elif y.ndim == 2:
-            y = y.T
+        audio, sample_rate = sf.read(path, dtype="float32", always_2d=True)
+        mono = audio.mean(axis=1).astype(np.float32)
     except Exception:
-        import librosa
-
-        y, sr = librosa.load(str(path), sr=None, mono=mono)
-
-    y = np.asarray(y, dtype=np.float32)
-    if y.ndim > 1 and mono:
-        y = np.mean(y, axis=0).astype(np.float32)
-    if target_sr is not None and int(sr) != int(target_sr):
-        y = resample_audio(y, int(sr), int(target_sr))
-        sr = int(target_sr)
-    return y, int(sr)
+        target_sr = sr or SAMPLE_RATE
+        mono = _load_audio_with_ffmpeg(path, target_sr)
+        sample_rate = target_sr
+    if sr is not None and sample_rate != sr and mono.size > 0:
+        divisor = gcd(sample_rate, sr)
+        mono = resample_poly(mono, sr // divisor, sample_rate // divisor).astype(np.float32)
+        sample_rate = sr
+    return mono, sample_rate
 
 
-def resample_audio(y: np.ndarray, source_sr: int, target_sr: int) -> np.ndarray:
-    if source_sr == target_sr:
-        return y.astype(np.float32)
-    divisor = gcd(source_sr, target_sr)
-    up = target_sr // divisor
-    down = source_sr // divisor
-    return signal.resample_poly(y, up, down).astype(np.float32)
+def duration_seconds(path: Path) -> float:
+    info = sf.info(path)
+    return float(info.frames / info.samplerate) if info.samplerate else 0.0
 
 
-def frame_rms(y: np.ndarray, frame_length: int = 2048, hop_length: int = 512) -> np.ndarray:
-    if y.size == 0:
-        return np.array([], dtype=np.float32)
-    if y.size < frame_length:
-        y = np.pad(y, (0, frame_length - y.size))
-    starts = range(0, max(1, y.size - frame_length + 1), hop_length)
-    values = [np.sqrt(np.mean(np.square(y[start : start + frame_length]), dtype=np.float64)) for start in starts]
-    return np.asarray(values, dtype=np.float32)
+def _load_audio_with_ffmpeg(path: Path, sample_rate: int) -> np.ndarray:
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-i",
+        str(path),
+        "-f",
+        "f32le",
+        "-ac",
+        "1",
+        "-ar",
+        str(sample_rate),
+        "-",
+    ]
+    result = subprocess.run(command, check=True, capture_output=True, timeout=60)
+    return np.frombuffer(result.stdout, dtype=np.float32).copy()
 
 
-def hz_to_mel(hz: np.ndarray | float) -> np.ndarray | float:
-    return 2595.0 * np.log10(1.0 + np.asarray(hz) / 700.0)
+def rms_energy(audio: np.ndarray) -> float:
+    if audio.size == 0:
+        return 0.0
+    return float(np.sqrt(np.mean(np.square(audio))))
 
 
-def mel_to_hz(mel: np.ndarray | float) -> np.ndarray | float:
-    return 700.0 * (10.0 ** (np.asarray(mel) / 2595.0) - 1.0)
+def silence_ratio(audio: np.ndarray, threshold: float = 0.01) -> float:
+    if audio.size == 0:
+        return 1.0
+    return float(np.mean(np.abs(audio) < threshold))
 
 
-def mel_filterbank(sr: int, n_fft: int, n_mels: int, fmin: float = 0.0, fmax: float | None = None) -> np.ndarray:
-    fmax = fmax or sr / 2.0
-    mel_points = np.linspace(hz_to_mel(fmin), hz_to_mel(fmax), n_mels + 2)
-    hz_points = mel_to_hz(mel_points)
-    fft_freqs = np.linspace(0.0, sr / 2.0, n_fft // 2 + 1)
-
-    filters = np.zeros((n_mels, len(fft_freqs)), dtype=np.float32)
-    for i in range(n_mels):
-        left, center, right = hz_points[i : i + 3]
-        left_slope = (fft_freqs - left) / max(center - left, 1e-8)
-        right_slope = (right - fft_freqs) / max(right - center, 1e-8)
-        filters[i] = np.maximum(0.0, np.minimum(left_slope, right_slope))
-
-    enorm = 2.0 / np.maximum(hz_points[2 : n_mels + 2] - hz_points[:n_mels], 1e-8)
-    filters *= enorm[:, np.newaxis]
-    return filters
+def clipping_status(audio: np.ndarray, threshold: float = 0.99) -> str:
+    if audio.size == 0:
+        return "unknown"
+    clipped_ratio = float(np.mean(np.abs(audio) >= threshold))
+    return "clipped" if clipped_ratio > 0.001 else "ok"
 
 
-def log_mel_spectrogram(y: np.ndarray, sr: int, n_fft: int, hop_length: int, n_mels: int) -> np.ndarray:
-    _, _, zxx = signal.stft(
-        y,
-        fs=sr,
-        window="hann",
-        nperseg=n_fft,
-        noverlap=n_fft - hop_length,
-        nfft=n_fft,
-        boundary=None,
-        padded=False,
-    )
-    power = np.abs(zxx) ** 2
-    mel = mel_filterbank(sr, n_fft, n_mels) @ power
-    mel = np.maximum(mel, 1e-10)
-    mel_db = 10.0 * np.log10(mel)
-    mel_db -= np.max(mel_db)
-    return mel_db.astype(np.float32)
+def write_wav(path: Path, audio: np.ndarray, sample_rate: int = SAMPLE_RATE) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    clipped = np.clip(audio, -1.0, 1.0)
+    sf.write(path, clipped, sample_rate, subtype="PCM_16")
+
+
+def pad_or_trim_segment(audio: np.ndarray, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
+    target_samples = int(SEGMENT_SECONDS * sample_rate)
+    if audio.size >= target_samples:
+        return audio[:target_samples]
+    return np.pad(audio, (0, target_samples - audio.size), mode="constant")

@@ -1,74 +1,84 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { useEffect, useState } from "react";
+import { ArrowRight, RefreshCw } from "lucide-react";
 import ErrorStatusBox from "@/components/ErrorStatusBox";
 import ProcessingTimeline from "@/components/ProcessingTimeline";
-import { MetricCard, Panel, StatusBadge } from "@/components/ui";
 import { getJobStatus } from "@/lib/api";
 
 export default function DashboardPage() {
-  const { jobId } = useParams();
+  const params = useParams();
+  const jobId = params.jobId;
   const [status, setStatus] = useState(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    let active = true;
+    let cancelled = false;
     async function poll() {
       try {
-        const next = await getJobStatus(jobId);
-        if (!active) return;
-        setStatus(next);
-        if (!["completed", "failed"].includes(next.status)) {
-          setTimeout(poll, 1500);
+        const data = await getJobStatus(jobId);
+        if (!cancelled) {
+          setStatus(data);
+          setError(data.error || "");
         }
       } catch (err) {
-        if (active) setError(err.message);
+        if (!cancelled) setError(err.message);
       }
     }
     poll();
+    const timer = setInterval(poll, 2500);
     return () => {
-      active = false;
+      cancelled = true;
+      clearInterval(timer);
     };
   }, [jobId]);
 
-  const isCompleted = status?.status === "completed";
-  const isFailed = status?.status === "failed";
+  const progress = status?.progress ?? 0;
+  const stage = status?.stage || "created";
 
   return (
-    <main className="mx-auto max-w-6xl px-5 py-8">
-      <header className="mb-6 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-        <div>
-          <div className="mb-3">
-            <StatusBadge tone={isCompleted ? "green" : isFailed ? "red" : "cyan"}>{status?.status || "Loading"}</StatusBadge>
+    <main className="app-shell">
+      <div className="page animate-fade-in">
+        <header className="mb-8 flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="font-heading text-3xl font-bold text-foreground">Processing Dashboard</h1>
+            <p className="metric mt-2 text-sm text-[var(--accent)]">Job {jobId}</p>
           </div>
-          <h1 className="text-3xl font-semibold tracking-tight text-slate-950">Processing Console</h1>
-          <p className="mt-2 text-sm text-slate-600">Job {jobId}</p>
-        </div>
-        {isCompleted && (
-          <Link className="rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white" href={`/results/${jobId}`}>
-            View Results
-          </Link>
-        )}
-      </header>
-      <ErrorStatusBox error={error || status?.error} />
-      <div className="mb-6 grid gap-4 md:grid-cols-3">
-        <MetricCard label="Progress" value={`${status?.progress ?? 0}%`} detail="Auto-refreshing status" tone={isCompleted ? "green" : "cyan"} />
-        <MetricCard label="Current stage" value={status?.stage?.replaceAll("_", " ") || "loading"} detail="Pipeline step" />
-        <MetricCard label="Job state" value={status?.status || "loading"} detail={status?.updated_at ? "Updated recently" : "Waiting"} />
-      </div>
-      <ProcessingTimeline status={status} />
-      {isCompleted && (
-        <Panel className="mt-6" title="Ready for review" eyebrow="Completed">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-sm text-slate-600">The clustered dataset, plots, metadata, and HTML report are ready.</p>
-            <Link className="rounded-md bg-slate-950 px-4 py-2 text-sm font-semibold text-white" href={`/results/${jobId}`}>
-              Open results
+          {status?.status === "completed" && (
+            <Link className="btn btn-primary" href={`/results/${jobId}`}>
+              Results
+              <ArrowRight size={17} aria-hidden="true" />
             </Link>
+          )}
+        </header>
+
+        <section className="glass-panel mb-6 p-6 animate-fade-in stagger-1">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-medium text-muted uppercase tracking-wider">Current stage</div>
+              <div className="mt-1 font-heading text-2xl font-bold text-foreground capitalize">{stage}</div>
+            </div>
+            <div className="metric text-4xl font-bold text-[var(--accent)]">{progress}%</div>
           </div>
-        </Panel>
-      )}
+          <div className="mt-6 h-3 overflow-hidden rounded-full bg-[var(--border)]">
+            <div className="h-full bg-[var(--accent)] transition-all duration-300 shadow-[0_0_10px_var(--accent)]" style={{ width: `${progress}%` }} />
+          </div>
+          <div className="mt-4 flex items-center gap-2 text-sm text-muted">
+            <RefreshCw size={15} className={status?.status === "completed" || status?.status === "failed" ? "" : "animate-spin text-[var(--accent)]"} aria-hidden="true" />
+            <span className="uppercase tracking-wider">{status?.status || "loading"}</span>
+          </div>
+        </section>
+
+        <div className="mb-6 animate-fade-in stagger-2">
+          <ErrorStatusBox message={error} />
+        </div>
+        
+        <div className="animate-fade-in stagger-3">
+           <ProcessingTimeline stage={stage} />
+        </div>
+      </div>
     </main>
   );
 }

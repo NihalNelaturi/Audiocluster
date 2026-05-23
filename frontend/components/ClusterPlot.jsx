@@ -1,14 +1,16 @@
-import { staticUrl } from "@/lib/api";
-import { Panel } from "./ui";
+"use client";
 
-export default function ClusterPlot({ title, src, caption }) {
-  if (!src) return null;
+import { assetUrl } from "@/lib/api";
+
+export default function ClusterPlot({ title, src }) {
   return (
-    <Panel title={title}>
-      {caption && <p className="mb-4 text-sm text-slate-500">{caption}</p>}
-      <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
-        <img className="h-auto w-full object-contain" src={staticUrl(src)} alt={title} loading="lazy" />
-      </div>
-    </Panel>
+    <div className="panel p-4">
+      <div className="mb-3 font-semibold">{title}</div>
+      {src ? (
+        <img className="h-auto w-full rounded-md border border-slate-200 bg-white" src={assetUrl(src)} alt={title} />
+      ) : (
+        <div className="flex h-64 items-center justify-center rounded-md border border-slate-200 text-sm text-slate-500">Unavailable</div>
+      )}
+    </div>
   );
 }
